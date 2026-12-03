@@ -298,21 +298,28 @@ export async function reconcileSkinPayment(purchaseId: string): Promise<boolean>
         data: { status: "sold" },
       });
 
-      await prisma.skinPurchase.update({
-        where: { id: purchase.id },
+      const claimed = await prisma.skinPurchase.updateMany({
+        where: {
+          id: purchase.id,
+          status: "pending",
+          provider: "transfermit",
+          providerStatus: null,
+        },
         data: { providerStatus: "paid" },
       });
 
-      const steam = purchase.user.steamAccount;
-      if (steam?.tradeUrl) {
-        void activeDeliveryProvider.deliver({
-          purchaseId: purchase.id,
-          tradeUrl: purchase.tradeUrl || steam.tradeUrl,
-          marketHashName: purchase.listing.marketHashName,
-          steamId64: steam.steamId64,
-          tradeToken: steam.tradeToken ?? "",
-          amount: Number(purchase.price),
-        });
+      if (claimed.count > 0) {
+        const steam = purchase.user.steamAccount;
+        if (steam?.tradeUrl) {
+          await activeDeliveryProvider.deliver({
+            purchaseId: purchase.id,
+            tradeUrl: purchase.tradeUrl || steam.tradeUrl,
+            marketHashName: purchase.listing.marketHashName,
+            steamId64: steam.steamId64,
+            tradeToken: steam.tradeToken ?? "",
+            amount: Number(purchase.price),
+          });
+        }
       }
       return true;
     } else if (
@@ -320,8 +327,13 @@ export async function reconcileSkinPayment(purchaseId: string): Promise<boolean>
       paymentState === "ERROR" ||
       paymentState === "CANCELLED"
     ) {
-      await prisma.skinPurchase.update({
-        where: { id: purchase.id },
+      const failed = await prisma.skinPurchase.updateMany({
+        where: {
+          id: purchase.id,
+          status: "pending",
+          provider: "transfermit",
+          providerStatus: null,
+        },
         data: {
           status: "failed",
           providerStatus: paymentState.toLowerCase(),
@@ -329,10 +341,12 @@ export async function reconcileSkinPayment(purchaseId: string): Promise<boolean>
         },
       });
 
-      await prisma.skinListing.updateMany({
-        where: { id: purchase.listingId },
-        data: { status: "available" },
-      });
+      if (failed.count > 0) {
+        await prisma.skinListing.updateMany({
+          where: { id: purchase.listingId },
+          data: { status: "available" },
+        });
+      }
       return false;
     }
   } catch (err) {
