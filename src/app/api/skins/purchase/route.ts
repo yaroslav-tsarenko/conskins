@@ -370,7 +370,8 @@ export async function POST(req: Request) {
         where: { id: purchase.id },
         data: {
           status: "failed",
-          providerError: err instanceof Error ? err.message : "Payment failed",
+          // Prefixed so the buyer's trades view knows no money was taken.
+          providerError: `Payment gateway unavailable: ${err instanceof Error ? err.message : "unknown error"}`,
         },
       })
       .catch(() => {});
