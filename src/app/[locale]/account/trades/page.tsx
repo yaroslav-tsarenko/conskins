@@ -58,6 +58,7 @@ export default async function TradesPage() {
           provider: true,
           providerStatus: true,
           tradeOfferId: true,
+          providerError: true,
         },
       })
       .catch(() => []);
@@ -150,6 +151,7 @@ export default async function TradesPage() {
                     purchaseId={p.id}
                     initialStatus={displayStatus(p)}
                     initialTradeOfferUrl={tradeOfferUrl(p.tradeOfferId)}
+                    initialError={p.providerError}
                   />
                 </div>
               </li>

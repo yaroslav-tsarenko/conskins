@@ -170,11 +170,18 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
 export async function getOrder(params: { id?: string | number; customId?: string }): Promise<SihOrder | null> {
   if (params.id === undefined && !params.customId) return null;
   try {
-    const data = await request<SihOrder & { success?: boolean }>("GET", "get-order", {
-      query: { id: params.id, customId: params.customId },
-    });
-    if (!data || (data as { success?: boolean }).success === false) return null;
-    return data;
+    // SIH wraps the order: { success: true, order: { id, status, sender, ... } }.
+    // Reading `status` off the top level yields undefined, which maps to
+    // "pending" forever — a sent or failed order would never surface.
+    const data = await request<{ success?: boolean; order?: SihOrder } & Partial<SihOrder>>(
+      "GET",
+      "get-order",
+      { query: { id: params.id, customId: params.customId } },
+    );
+    if (!data || data.success === false) return null;
+    const order = (data.order ?? data) as SihOrder;
+    if (typeof order.status !== "string") return null;
+    return order;
   } catch {
     return null;
   }
