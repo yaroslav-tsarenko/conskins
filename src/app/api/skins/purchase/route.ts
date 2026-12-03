@@ -14,6 +14,7 @@ import {
   type TransfermitPaymentMethod,
 } from "@/lib/payments/transfermit";
 import { getBalanceEur, applyLedger } from "@/lib/wallet";
+import { preflightPurchase } from "@/lib/skins/preflight";
 import { isCurrency, toEur, type Currency } from "@/lib/rates";
 
 export const runtime = "nodejs";
@@ -131,6 +132,26 @@ export async function POST(req: Request) {
   const price = Number(listing.price);
   const fees = computeFees(price);
   const paymentMethod = body.paymentMethod === "balance" ? "balance" : "direct";
+
+  // Deliverability gate — before any money moves. If Steam would hold the
+  // trade, the trade URL is stale, or the supplier can't buy the item within
+  // this price, refuse now instead of charging and refunding later.
+  const preflight = await preflightPurchase({
+    steamId64: steam.steamId64,
+    tradeToken: steam.tradeToken,
+    marketHashName: listing.marketHashName,
+    amount: fees.total,
+    currency: listing.currency,
+  });
+  if (!preflight.ok) {
+    console.warn(
+      `[Skin Purchase] Preflight blocked ${listing.marketHashName} for user ${user.id}: ${preflight.code}`,
+    );
+    return NextResponse.json(
+      { code: preflight.code, error: preflight.error, holdDays: preflight.holdDays },
+      { status: preflight.code === "check_unavailable" ? 503 : 409 },
+    );
+  }
 
   // ── Balance payment path ──────────────────────────────────────────
   if (paymentMethod === "balance") {

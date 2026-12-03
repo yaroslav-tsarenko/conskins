@@ -244,16 +244,28 @@ export async function getCachedItems(
   return itemsInflight;
 }
 
-// GET /get-min-item — lowest available price for a market hash name.
+// GET /get-min-item — lowest available offer for a market hash name.
+// SIH answers { success, items: { "<market hash name>": { price, count } } }
+// (with `minified` the value is just the price number) and `items: {}` when
+// nothing is on offer. Returns null for "not in stock"; throws when SIH itself
+// can't be reached, so callers can tell the two apart.
+export async function getMinItem(
+  item: string,
+  appId = SIH_APP_ID,
+): Promise<{ price: number; count: number } | null> {
+  const data = await request<{
+    success?: boolean;
+    items?: Record<string, number | { price?: number; count?: number }>;
+  }>("GET", "get-min-item", { query: { item, appId } });
+  const entry = data?.items?.[item];
+  if (typeof entry === "number") return { price: entry, count: 1 };
+  if (!entry || typeof entry.price !== "number") return null;
+  return { price: entry.price, count: typeof entry.count === "number" ? entry.count : 1 };
+}
+
 export async function getMinItemPrice(item: string, appId = SIH_APP_ID): Promise<number | null> {
   try {
-    const data = await request<{ price?: number; count?: number } & Record<string, unknown>>(
-      "GET",
-      "get-min-item",
-      { query: { item, appId, minified: true } },
-    );
-    const price = typeof data?.price === "number" ? data.price : null;
-    return price;
+    return (await getMinItem(item, appId))?.price ?? null;
   } catch {
     return null;
   }

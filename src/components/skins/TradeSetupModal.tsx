@@ -22,7 +22,21 @@ interface Quote {
   shortfall: number;
   balanceEur: number;
   sufficient: boolean;
+  // Server-side deliverability check (Steam trade hold, trade URL, stock).
+  deliverable?: boolean;
+  blockCode?: string | null;
+  blockReason?: string | null;
 }
+
+// Codes from the deliverability check that mean "this skin can't reach you".
+const PREFLIGHT_CODES = new Set([
+  "steam_trade_hold",
+  "steam_trade_url_invalid",
+  "item_unavailable",
+  "item_price_moved",
+  "delivery_unavailable",
+  "check_unavailable",
+]);
 
 export function TradeSetupModal({
   open,
@@ -147,6 +161,14 @@ export function TradeSetupModal({
           setState("no-trade-url");
         } else if (json.code === "sold" || json.code === "not_found") {
           setSoldOut(true);
+        } else if (json.code === "steam_trade_url_invalid") {
+          setState("no-trade-url");
+        } else if (json.code === "item_unavailable") {
+          setSoldOut(true);
+        } else if (PREFLIGHT_CODES.has(json.code)) {
+          // Re-read so the blocking notice below matches what the server said.
+          setQuoteLoading(true);
+          setQuoteNonce((n) => n + 1);
         } else if (json.code === "insufficient_balance") {
           // Balance moved under us (or another tab spent it) — re-read it so
           // the panel below matches what the server just refused.
@@ -174,6 +196,18 @@ export function TradeSetupModal({
   const balanceBlocked =
     paymentMethod === "balance" &&
     (quoteLoading || (quote != null && !quote.sufficient));
+  // Delivery can't succeed (trade hold, stale trade URL, out of stock) — block
+  // every payment method so no one pays for a skin that won't arrive.
+  const deliveryBlocked = quote != null && quote.deliverable === false;
+  const isTradeHold = quote?.blockCode === "steam_trade_hold";
+
+  let payLabel: string;
+  if (deliveryBlocked) payLabel = "Can't deliver to your Steam";
+  else if (quoteLoading && !quote) payLabel = "Checking delivery…";
+  else if (paymentMethod !== "balance") payLabel = `Pay ${price}`;
+  else if (quoteLoading) payLabel = "Checking balance…";
+  else if (balanceBlocked) payLabel = "Balance too low";
+  else payLabel = `Pay from Balance ${price}`;
 
   const step = state === "anon" || state === "no-steam" ? 1 : state === "no-trade-url" ? 2 : 3;
 
@@ -412,7 +446,47 @@ export function TradeSetupModal({
                   </div>
                 )}
 
-                {buyError && (
+                {deliveryBlocked && (
+                  <div className="mt-3 rounded-lg border border-[color:var(--color-warning)]/40 bg-[color:var(--color-warning)]/10 px-3 py-2 text-sm text-[color:var(--color-warning)]">
+                    <p className="font-semibold">
+                      {isTradeHold ? "Steam trade hold on your account" : "This skin can't be delivered right now"}
+                    </p>
+                    <p className="mt-0.5 text-xs">{quote?.blockReason}</p>
+                    {isTradeHold && (
+                      <a
+                        href="https://store.steampowered.com/mobile"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 inline-block text-xs font-semibold underline hover:no-underline"
+                      >
+                        How to enable Steam Guard Mobile Authenticator
+                      </a>
+                    )}
+                    {quote?.blockCode === "steam_trade_url_invalid" && (
+                      <button
+                        type="button"
+                        onClick={() => setState("no-trade-url")}
+                        className="mt-2 text-xs font-semibold underline hover:no-underline"
+                      >
+                        Update trade URL
+                      </button>
+                    )}
+                    {quote?.blockCode === "check_unavailable" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuoteLoading(true);
+                          setQuoteNonce((n) => n + 1);
+                        }}
+                        className="mt-2 text-xs font-semibold underline hover:no-underline"
+                      >
+                        Check again
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {buyError && !deliveryBlocked && (
                   <div className="mt-3 flex items-start gap-2 rounded-lg border border-[color:var(--color-danger)]/40 bg-[color:var(--color-danger)]/10 px-3 py-2 text-sm text-[color:var(--color-danger)]">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                     {buyError}
@@ -429,17 +503,11 @@ export function TradeSetupModal({
                 ) : (
                   <button
                     onClick={confirmPurchase}
-                    disabled={buying || balanceBlocked}
+                    disabled={buying || balanceBlocked || deliveryBlocked || (quoteLoading && !quote)}
                     className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[color:var(--color-primary)] px-5 py-3 text-sm font-bold text-[color:var(--color-primary-fg)] shadow-[var(--shadow-glow-volt)] disabled:opacity-50"
                   >
                     {buying && <Loader2 className="h-4 w-4 animate-spin" />}
-                    {paymentMethod !== "balance"
-                      ? `Pay ${price}`
-                      : quoteLoading
-                        ? "Checking balance…"
-                        : balanceBlocked
-                          ? "Balance too low"
-                          : `Pay from Balance ${price}`}
+                    {payLabel}
                   </button>
                 )}
                 <p className="mt-2 text-center text-xs text-[color:var(--color-text-tertiary)]">
