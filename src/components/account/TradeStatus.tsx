@@ -34,6 +34,9 @@ function failureReason(error: string | null): string {
   if (e.startsWith("payment") || e.includes("balance debit")) {
     return "Payment was not completed. You were not charged.";
   }
+  if (e.includes("steam guard")) {
+    return "Your Steam account needs Steam Guard Mobile Authenticator enabled to receive trades. Refunded to your balance.";
+  }
   if (e.includes("receiver")) {
     return "Trade offer expired or was declined. Refunded to your balance.";
   }

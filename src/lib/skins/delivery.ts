@@ -98,6 +98,9 @@ class SihDeliveryProvider implements TradeDeliveryProvider {
     });
 
     if (!result.success) {
+      console.error(
+        `[Delivery] SIH rejected order for purchase ${req.purchaseId} (${req.marketHashName}): ${result.error ?? "unknown error"}`,
+      );
       await prisma.skinPurchase
         .update({
           where: { id: req.purchaseId },
@@ -224,6 +227,9 @@ export async function applyProviderStatus(params: {
   // A failed/penalized order means the buyer never receives the skin — free the
   // listing so it can be sold again.
   if (mapped === "failed") {
+    console.error(
+      `[Delivery] SIH order failed for purchase ${purchase.id}: ${params.error ?? String(params.rawStatus)}`,
+    );
     await prisma.skinListing
       .updateMany({ where: { id: purchase.listingId }, data: { status: "available" } })
       .catch(() => {});
