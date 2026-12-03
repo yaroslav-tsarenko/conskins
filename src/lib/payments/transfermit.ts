@@ -65,6 +65,56 @@ export function formatTransfermitPhone(phone?: string | null): string | undefine
   return `${digits.slice(0, 2)} ${digits.slice(2)}`;
 }
 
+function isLocalHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return (
+    lower.startsWith("localhost") ||
+    lower.startsWith("127.0.0.1") ||
+    lower.startsWith("0.0.0.0") ||
+    lower.startsWith("[::1]")
+  );
+}
+
+/**
+ * Resolve the canonical public base URL for payment callbacks (returnUrl / webhookUrl).
+ * Prefers the incoming non-local request host (e.g. www.conskins.com) over APP_URL
+ * so callbacks never hit an apex domain that 308-redirects to www.
+ */
+export function resolvePaymentBaseUrl(req?: Request): string {
+  const rawHost =
+    req?.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    req?.headers.get("host")?.split(",")[0]?.trim() ||
+    "";
+
+  if (rawHost && !isLocalHost(rawHost)) {
+    const proto =
+      req?.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+    return `${proto}://${rawHost}`.replace(/\/$/, "");
+  }
+
+  const envUrl =
+    process.env.APP_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL;
+  if (envUrl) {
+    return envUrl.replace(/\/$/, "");
+  }
+
+  if (rawHost) {
+    const proto =
+      req?.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "http";
+    return `${proto}://${rawHost}`.replace(/\/$/, "");
+  }
+
+  return "http://localhost:3500";
+}
+
+export function resolveTransfermitWebhookUrl(req?: Request): string {
+  const explicit = process.env.TRANSFERMIT_WEBHOOK_URL?.trim();
+  if (explicit) return explicit;
+  return `${resolvePaymentBaseUrl(req)}/api/webhooks/transfermit`;
+}
+
 export class TransfermitAPI {
   private apiKey: string;
   private apiUrl: string;

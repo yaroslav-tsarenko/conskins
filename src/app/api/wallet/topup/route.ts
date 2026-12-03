@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { creditEur, WalletError } from "@/lib/wallet";
 import { activeTopupGateway } from "@/lib/payments/topup-gateway";
-import { isTransfermitPaymentMethod, type TransfermitPaymentMethod } from "@/lib/payments/transfermit";
+import {
+  isTransfermitPaymentMethod,
+  resolvePaymentBaseUrl,
+  resolveTransfermitWebhookUrl,
+  type TransfermitPaymentMethod,
+} from "@/lib/payments/transfermit";
 import { isCurrency, toEur, type Currency } from "@/lib/rates";
 
 export const runtime = "nodejs";
@@ -46,10 +51,9 @@ export async function POST(req: Request) {
     );
   }
 
-  // Extract client IP and host
-  const host = req.headers.get("x-forwarded-host") || req.headers.get("host") || process.env.NEXT_PUBLIC_SITE_URL || "localhost:3500";
-  const proto = req.headers.get("x-forwarded-proto") || (host.startsWith("localhost") ? "http" : "https");
-  const baseUrl = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || `${proto}://${host}`).replace(/\/$/, "");
+  // Extract client IP and canonical public base URL
+  const baseUrl = resolvePaymentBaseUrl(req);
+  const webhookUrl = resolveTransfermitWebhookUrl(req);
   const clientIp = req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "127.0.0.1";
 
   const defaultAddress = user.addresses?.[0];
@@ -81,7 +85,7 @@ export async function POST(req: Request) {
           }
         : undefined,
       returnUrl: `${baseUrl}/account/wallet?status=return`,
-      webhookUrl: `${baseUrl}/api/webhooks/transfermit`,
+      webhookUrl,
     });
 
     // Real gateway path (Transfermit): return redirectUrl for checkout / 3DSecure

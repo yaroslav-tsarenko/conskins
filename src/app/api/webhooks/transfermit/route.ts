@@ -126,18 +126,25 @@ export async function POST(request: NextRequest) {
           data: { status: "sold" },
         });
 
-        if (purchase.status === "pending") {
-          await prisma.skinPurchase.update({
-            where: { id: purchase.id },
-            data: {
-              providerOrderId: paymentId || purchase.providerOrderId,
-              providerStatus: "paid",
-            },
-          });
+        // Atomically claim the payment->delivery transition so duplicate webhooks
+        // or concurrent on-return reconciliation never dispatch SIH twice.
+        const claimed = await prisma.skinPurchase.updateMany({
+          where: {
+            id: purchase.id,
+            status: "pending",
+            provider: "transfermit",
+            providerStatus: null,
+          },
+          data: {
+            providerOrderId: paymentId || purchase.providerOrderId,
+            providerStatus: "paid",
+          },
+        });
 
+        if (claimed.count > 0) {
           const steam = purchase.user.steamAccount;
           if (steam?.tradeUrl) {
-            void activeDeliveryProvider.deliver({
+            await activeDeliveryProvider.deliver({
               purchaseId: purchase.id,
               tradeUrl: purchase.tradeUrl || steam.tradeUrl,
               marketHashName: purchase.listing.marketHashName,
@@ -146,15 +153,22 @@ export async function POST(request: NextRequest) {
               amount: Number(purchase.price),
             });
           }
+          console.log(`[Transfermit Webhook] Skin purchase ${purchase.id} completed & delivery dispatched`);
+        } else {
+          console.log(`[Transfermit Webhook] Skin purchase ${purchase.id} already processed, skipping duplicate delivery`);
         }
-        console.log(`[Transfermit Webhook] Skin purchase ${purchase.id} completed & delivery dispatched`);
       } else if (
         paymentState === "DECLINED" ||
         paymentState === "ERROR" ||
         paymentState === "CANCELLED"
       ) {
-        await prisma.skinPurchase.update({
-          where: { id: purchase.id },
+        const failed = await prisma.skinPurchase.updateMany({
+          where: {
+            id: purchase.id,
+            status: "pending",
+            provider: "transfermit",
+            providerStatus: null,
+          },
           data: {
             status: "failed",
             providerStatus: paymentState.toLowerCase(),
@@ -162,11 +176,13 @@ export async function POST(request: NextRequest) {
           },
         });
 
-        await prisma.skinListing.updateMany({
-          where: { id: purchase.listingId },
-          data: { status: "available" },
-        });
-        console.log(`[Transfermit Webhook] Skin purchase ${purchase.id} failed, listing restored to available`);
+        if (failed.count > 0) {
+          await prisma.skinListing.updateMany({
+            where: { id: purchase.listingId },
+            data: { status: "available" },
+          });
+          console.log(`[Transfermit Webhook] Skin purchase ${purchase.id} failed, listing restored to available`);
+        }
       }
 
       return NextResponse.json({ ok: true });

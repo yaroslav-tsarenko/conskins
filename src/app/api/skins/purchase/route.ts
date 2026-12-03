@@ -9,6 +9,8 @@ import {
 import {
   TransfermitAPI,
   isTransfermitPaymentMethod,
+  resolvePaymentBaseUrl,
+  resolveTransfermitWebhookUrl,
   type TransfermitPaymentMethod,
 } from "@/lib/payments/transfermit";
 import { getBalanceEur, applyLedger } from "@/lib/wallet";
@@ -245,18 +247,7 @@ export async function POST(req: Request) {
     );
   }
 
-  const host =
-    req.headers.get("x-forwarded-host") ||
-    req.headers.get("host") ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    "localhost:3500";
-  const proto =
-    req.headers.get("x-forwarded-proto") || (host.startsWith("localhost") ? "http" : "https");
-  const baseUrl = (
-    process.env.APP_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    `${proto}://${host}`
-  ).replace(/\/$/, "");
+  const baseUrl = resolvePaymentBaseUrl(req);
   const clientIp =
     req.headers.get("cf-connecting-ip") ||
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
@@ -271,7 +262,7 @@ export async function POST(req: Request) {
 
   const referenceId = `skin_purchase_${purchase.id}`;
   const returnUrl = `${baseUrl}/account/trades?status=return&purchaseId=${purchase.id}&ref=${referenceId}`;
-  const webhookUrl = `${baseUrl}/api/webhooks/transfermit`;
+  const webhookUrl = resolveTransfermitWebhookUrl(req);
 
   const transfermitMethod: TransfermitPaymentMethod = isTransfermitPaymentMethod(body.gatewayMethod)
     ? body.gatewayMethod

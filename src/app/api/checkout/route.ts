@@ -5,7 +5,11 @@ import { getSessionUser } from "@/lib/auth";
 import { sendOrderConfirmationEmail, sendOrderInvoiceEmail } from "@/lib/email";
 import { scheduleEmail } from "@/lib/email-jobs";
 import { resolveDiscount, markDiscountUsed } from "@/lib/discounts";
-import { TransfermitAPI } from "@/lib/payments/transfermit";
+import {
+  TransfermitAPI,
+  resolvePaymentBaseUrl,
+  resolveTransfermitWebhookUrl,
+} from "@/lib/payments/transfermit";
 
 export async function POST(request: NextRequest) {
   try {
@@ -100,9 +104,8 @@ export async function POST(request: NextRequest) {
     try {
       const api = new TransfermitAPI();
 
-      const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || process.env.NEXT_PUBLIC_SITE_URL || "localhost:9997";
-      const proto = request.headers.get("x-forwarded-proto") || "http";
-      const baseUrl = `${proto}://${host}`;
+      const baseUrl = resolvePaymentBaseUrl(request);
+      const webhookUrl = resolveTransfermitWebhookUrl(request);
 
       const clientIp = request.headers.get("x-forwarded-for")?.split(",")[0] || request.headers.get("x-real-ip") || "127.0.0.1";
 
@@ -127,7 +130,7 @@ export async function POST(request: NextRequest) {
           state: validated.shipping.province || undefined,
         },
         returnUrl: `${baseUrl}/order/confirmed?orderId=${order.id}`,
-        webhookUrl: `${baseUrl}/api/webhooks/transfermit`,
+        webhookUrl,
       };
 
       const transfermitRes = await api.createPayment(paymentData);

@@ -1,6 +1,11 @@
 import { prisma } from "@/lib/prisma";
 import { getOrCreateWallet } from "@/lib/wallet";
-import { TransfermitAPI, type TransfermitPaymentMethod } from "@/lib/payments/transfermit";
+import {
+  TransfermitAPI,
+  resolvePaymentBaseUrl,
+  resolveTransfermitWebhookUrl,
+  type TransfermitPaymentMethod,
+} from "@/lib/payments/transfermit";
 
 export type TopupIntent = {
   userId: string;
@@ -71,12 +76,7 @@ export class TransfermitTopupGateway implements TopupGateway {
 
     const referenceId = `topup_${tx.id}`;
 
-    const baseUrl = (
-      process.env.APP_URL ||
-      process.env.NEXT_PUBLIC_APP_URL ||
-      process.env.NEXT_PUBLIC_SITE_URL ||
-      "http://localhost:3500"
-    ).replace(/\/$/, "");
+    const baseUrl = resolvePaymentBaseUrl();
 
     const returnUrl =
       intent.returnUrl ||
@@ -84,7 +84,7 @@ export class TransfermitTopupGateway implements TopupGateway {
 
     const webhookUrl =
       intent.webhookUrl ||
-      `${baseUrl}/api/webhooks/transfermit`;
+      resolveTransfermitWebhookUrl();
 
     // 2. Request Transfermit API to create a DEPOSIT payment
     const res = await this.api.createPayment({
