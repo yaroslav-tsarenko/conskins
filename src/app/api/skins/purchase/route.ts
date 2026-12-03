@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
@@ -182,6 +182,16 @@ export async function POST(req: Request) {
       });
     } catch (err) {
       console.error("[Skin Purchase] Balance purchase failed:", err);
+      // The row may exist without the debit having gone through — mark it
+      // failed so nothing (e.g. the reconcile cron) ever delivers it unpaid.
+      if (purchase) {
+        await prisma.skinPurchase
+          .update({
+            where: { id: purchase.id },
+            data: { status: "failed", providerError: "Balance debit failed" },
+          })
+          .catch(() => {});
+      }
       await prisma.skinListing
         .updateMany({ where: { id: listingId }, data: { status: "available" } })
         .catch(() => {});
@@ -191,15 +201,22 @@ export async function POST(req: Request) {
       );
     }
 
-    // Immediately deliver since balance has been deducted
-    void activeDeliveryProvider.deliver({
-      purchaseId: purchase.id,
-      tradeUrl: steam.tradeUrl,
-      marketHashName: listing.marketHashName,
-      steamId64: steam.steamId64,
-      tradeToken: steam.tradeToken ?? "",
-      amount: fees.total,
-    });
+    // Deliver right after responding, since balance has been deducted. `after`
+    // keeps the function alive until the SIH order is placed; a bare `void`
+    // promise can be frozen mid-flight on Vercel. The reconcile cron re-dispatches
+    // anything that still slips through.
+    const paidPurchaseId = purchase.id;
+    const buyerTradeUrl = steam.tradeUrl;
+    after(() =>
+      activeDeliveryProvider.deliver({
+        purchaseId: paidPurchaseId,
+        tradeUrl: buyerTradeUrl,
+        marketHashName: listing.marketHashName,
+        steamId64: steam.steamId64,
+        tradeToken: steam.tradeToken ?? "",
+        amount: fees.total,
+      }),
+    );
 
     return NextResponse.json({
       ok: true,

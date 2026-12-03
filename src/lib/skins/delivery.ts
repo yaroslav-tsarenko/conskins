@@ -139,10 +139,14 @@ async function releaseListingForPurchase(purchaseId: string) {
   }
 }
 
-// A purchase paid from the site balance was debited the moment it was placed,
-// so a fulfilment failure has to put the money back — otherwise the buyer is
-// left with neither the skin nor the balance. Keyed by purchase id, so a
-// webhook and the poller both landing on the same failure refund once.
+// Every paid purchase that fails to deliver has to put the money back —
+// otherwise the buyer is left with neither the skin nor their money. Balance
+// payers were debited at checkout; card (Transfermit) payers were charged by
+// the gateway, and once SIH takes over the purchase the card payment id is
+// overwritten, so both are credited back to the site wallet. Keyed by purchase
+// id, so a webhook and the poller both landing on the same failure refund once.
+// Only fulfilment-failure paths call this, and those run only after the card
+// payment was confirmed — a declined card payment never reaches here.
 async function refundBalanceForFailedPurchase(purchaseId: string, reason: string) {
   const purchase = await prisma.skinPurchase
     .findUnique({
@@ -157,7 +161,8 @@ async function refundBalanceForFailedPurchase(purchaseId: string, reason: string
     })
     .catch(() => null);
 
-  if (!purchase || purchase.paidWith !== "balance") return;
+  if (!purchase) return;
+  if (purchase.paidWith !== "balance" && purchase.paidWith !== "transfermit") return;
 
   const currency: Currency = isCurrency(purchase.currency) ? purchase.currency : "USD";
   try {
@@ -236,13 +241,19 @@ export async function applyProviderStatus(params: {
 export async function reconcilePurchaseFromProvider(purchaseId: string): Promise<PurchaseStatus | null> {
   if (!isSihConfigured()) return null;
   const purchase = await prisma.skinPurchase
-    .findUnique({ where: { id: purchaseId }, select: { id: true, providerOrderId: true, status: true } })
+    .findUnique({
+      where: { id: purchaseId },
+      select: { id: true, providerOrderId: true, status: true, provider: true },
+    })
     .catch(() => null);
   if (!purchase) return null;
   // Terminal states never change again.
   if (purchase.status === "completed" || purchase.status === "failed") {
     return purchase.status as PurchaseStatus;
   }
+  // Until the SIH order is placed, providerOrderId holds the Transfermit payment
+  // id (or nothing) — asking SIH about it is meaningless.
+  if (purchase.provider !== "sih") return purchase.status as PurchaseStatus;
 
   const order = await getOrder({
     id: purchase.providerOrderId ?? undefined,
@@ -282,6 +293,9 @@ export async function reconcileSkinPayment(purchaseId: string): Promise<boolean>
   if (purchase.status === "completed" || purchase.status === "failed" || purchase.status === "trade_sent") {
     return true;
   }
+  // Payment already confirmed (by the webhook or an earlier reconcile) — the
+  // rest is fulfilment, nothing left to ask Transfermit.
+  if (purchase.providerStatus !== null) return true;
 
   const { TransfermitAPI } = await import("@/lib/payments/transfermit");
   const transfermit = new TransfermitAPI();
@@ -309,17 +323,7 @@ export async function reconcileSkinPayment(purchaseId: string): Promise<boolean>
       });
 
       if (claimed.count > 0) {
-        const steam = purchase.user.steamAccount;
-        if (steam?.tradeUrl) {
-          await activeDeliveryProvider.deliver({
-            purchaseId: purchase.id,
-            tradeUrl: purchase.tradeUrl || steam.tradeUrl,
-            marketHashName: purchase.listing.marketHashName,
-            steamId64: steam.steamId64,
-            tradeToken: steam.tradeToken ?? "",
-            amount: Number(purchase.price),
-          });
-        }
+        await dispatchPaidPurchase(purchase.id);
       }
       return true;
     } else if (
@@ -354,6 +358,180 @@ export async function reconcileSkinPayment(purchaseId: string): Promise<boolean>
   }
 
   return false;
+}
+
+// Hand a paid purchase to fulfilment. Callers must have just claimed the
+// purchase atomically (so this runs once per purchase). A purchase that cannot
+// be delivered — no Steam account linked any more — fails and is refunded
+// instead of sitting in "paid" forever.
+export async function dispatchPaidPurchase(purchaseId: string): Promise<void> {
+  const purchase = await prisma.skinPurchase.findUnique({
+    where: { id: purchaseId },
+    include: { listing: true, user: { include: { steamAccount: true } } },
+  });
+  if (!purchase) return;
+
+  const steam = purchase.user.steamAccount;
+  const tradeUrl = purchase.tradeUrl || steam?.tradeUrl;
+  if (!steam || !tradeUrl) {
+    console.error(`[Delivery] Purchase ${purchase.id} is paid but the buyer has no Steam trade URL`);
+    await prisma.skinPurchase
+      .update({
+        where: { id: purchase.id },
+        data: {
+          status: "failed",
+          providerError: "No Steam trade URL on file. The amount was returned to your balance.",
+        },
+      })
+      .catch(() => {});
+    await releaseListingForPurchase(purchase.id);
+    await refundBalanceForFailedPurchase(purchase.id, "no Steam trade URL");
+    return;
+  }
+
+  await activeDeliveryProvider.deliver({
+    purchaseId: purchase.id,
+    tradeUrl,
+    marketHashName: purchase.listing.marketHashName,
+    steamId64: steam.steamId64,
+    tradeToken: steam.tradeToken ?? "",
+    amount: Number(purchase.price),
+  });
+}
+
+// A purchase that was paid but whose SIH order we never recorded: either the
+// order call never ran (function frozen/timed out) or it ran and our DB write
+// was lost. Adopt an existing SIH order by customId before placing a new one,
+// so a retry can never buy the skin twice.
+async function retryUndispatchedPurchase(purchaseId: string): Promise<void> {
+  if (isSihConfigured()) {
+    const existing = await getOrder({ customId: purchaseId });
+    if (existing) {
+      await prisma.skinPurchase
+        .update({
+          where: { id: purchaseId },
+          data: { provider: "sih", providerOrderId: String(existing.id) },
+        })
+        .catch(() => {});
+      await applyProviderStatus({
+        purchaseId,
+        rawStatus: existing.status,
+        error: existing.error ?? null,
+        sender: existing.sender ?? null,
+      });
+      return;
+    }
+  }
+  await dispatchPaidPurchase(purchaseId);
+}
+
+async function inBatches<T>(items: T[], size: number, fn: (item: T) => Promise<unknown>) {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.allSettled(items.slice(i, i + size).map(fn));
+  }
+}
+
+export interface ReconcileSummary {
+  cardPaymentsChecked: number;
+  redispatched: number;
+  sihOrdersChecked: number;
+}
+
+// Cron safety net for everything that relies on a callback or a live request:
+//  1. card payments whose Transfermit webhook never arrived (e.g. the 308s),
+//  2. paid purchases that were never handed to SIH,
+//  3. open SIH orders whose status callback never arrived.
+// Each step is idempotent, so overlapping runs or a buyer's open "My Trades"
+// page polling at the same time can't double-deliver or double-refund.
+export async function reconcileOpenPurchases(): Promise<ReconcileSummary> {
+  const now = Date.now();
+  const minutesAgo = (m: number) => new Date(now - m * 60_000);
+  const LIMIT = 50;
+
+  // 1. Card payments still waiting for a webhook. Give the webhook 2 minutes
+  // first; stop after 2 days (the payment link has long expired by then).
+  const unpaid = await prisma.skinPurchase.findMany({
+    where: {
+      provider: "transfermit",
+      status: "pending",
+      providerStatus: null,
+      providerOrderId: { not: null },
+      createdAt: { lt: minutesAgo(2), gt: minutesAgo(2 * 24 * 60) },
+    },
+    select: { id: true },
+    orderBy: { createdAt: "asc" },
+    take: LIMIT,
+  });
+  await inBatches(unpaid, 5, (p) => reconcileSkinPayment(p.id));
+
+  // 2. Paid, but no SIH order recorded after 3 minutes. Re-claim by bumping
+  // updatedAt so only one runner retries a given purchase per window.
+  const stuck = await prisma.skinPurchase.findMany({
+    where: {
+      status: "pending",
+      updatedAt: { lt: minutesAgo(3) },
+      OR: [
+        { provider: "transfermit", providerStatus: "paid" },
+        { provider: "balance", providerStatus: null },
+      ],
+    },
+    select: { id: true, provider: true, providerStatus: true, updatedAt: true },
+    take: LIMIT,
+  });
+  let redispatched = 0;
+  await inBatches(stuck, 5, async (p) => {
+    const claimed = await prisma.skinPurchase.updateMany({
+      where: {
+        id: p.id,
+        status: "pending",
+        provider: p.provider,
+        providerStatus: p.providerStatus,
+        updatedAt: p.updatedAt,
+      },
+      data: { updatedAt: new Date() },
+    });
+    if (claimed.count === 0) return;
+    redispatched += 1;
+    await retryUndispatchedPurchase(p.id);
+  });
+
+  // 3. Open SIH orders — pull the latest status (trade sent / delivered /
+  // failed → refund). Skip ones touched in the last minute.
+  const open = await prisma.skinPurchase.findMany({
+    where: {
+      provider: "sih",
+      status: { in: ["pending", "trade_sent"] },
+      updatedAt: { lt: minutesAgo(1) },
+      createdAt: { gt: minutesAgo(14 * 24 * 60) },
+    },
+    select: { id: true },
+    orderBy: { updatedAt: "asc" },
+    take: LIMIT,
+  });
+  await inBatches(open, 5, (p) => reconcilePurchaseFromProvider(p.id));
+
+  return {
+    cardPaymentsChecked: unpaid.length,
+    redispatched,
+    sihOrdersChecked: open.length,
+  };
+}
+
+// What the buyer should see. "pending" covers two very different moments:
+// waiting for the card payment, and payment confirmed while SIH sources the
+// skin. Showing "Processing" for the latter makes a successful payment look
+// stuck, so it is reported as "delivering".
+export type DisplayStatus = PurchaseStatus | "delivering";
+
+export function displayStatus(p: {
+  status: string;
+  provider: string | null;
+  providerStatus: string | null;
+}): DisplayStatus | string {
+  if (p.status !== "pending") return p.status;
+  const paymentConfirmed =
+    p.provider === "sih" || p.provider === "balance" || p.providerStatus === "paid";
+  return paymentConfirmed ? "delivering" : "pending";
 }
 
 // ── Fee model ────────────────────────────────────────────────────────────

@@ -2,9 +2,14 @@ import { Link } from "@/i18n/routing";
 import { SkinPrice } from "@/components/shared/SkinPrice";
 import { getSessionUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { reconcilePurchaseFromProvider, reconcileSkinPayment } from "@/lib/skins/delivery";
+import {
+  displayStatus,
+  reconcilePurchaseFromProvider,
+  reconcileSkinPayment,
+} from "@/lib/skins/delivery";
 import { tradeOfferUrl } from "@/lib/skins/sih";
 import { TradeStatus } from "@/components/account/TradeStatus";
+import { LocalDateTime } from "@/components/shared/LocalDateTime";
 import { Repeat, ArrowRight } from "lucide-react";
 
 export default async function TradesPage() {
@@ -38,16 +43,28 @@ export default async function TradesPage() {
         if (p.provider === "transfermit" && p.status === "pending") {
           await reconcileSkinPayment(p.id);
         }
+        await reconcilePurchaseFromProvider(p.id);
       }),
     );
 
-    const updated = await Promise.all(
-      openPurchases.map(async (p) => [p.id, await reconcilePurchaseFromProvider(p.id)] as const),
-    );
-    const latest = new Map(updated.filter(([, s]) => s != null).map(([id, s]) => [id, s!]));
+    // Reconciliation can move status, provider and the trade offer id at once
+    // (payment confirmed → SIH order placed), so re-read the open rows.
+    const fresh = await prisma.skinPurchase
+      .findMany({
+        where: { id: { in: openPurchases.map((p) => p.id) } },
+        select: {
+          id: true,
+          status: true,
+          provider: true,
+          providerStatus: true,
+          tradeOfferId: true,
+        },
+      })
+      .catch(() => []);
+    const latest = new Map(fresh.map((f) => [f.id, f]));
     for (const p of purchases) {
-      const s = latest.get(p.id);
-      if (s) p.status = s;
+      const f = latest.get(p.id);
+      if (f) Object.assign(p, f);
     }
   }
 
@@ -108,7 +125,7 @@ export default async function TradesPage() {
                     {name}
                   </div>
                   <div className="font-mono text-[11px] text-[color:var(--color-text-tertiary)]">
-                    {new Date(p.createdAt).toLocaleDateString()} · #{p.id.slice(0, 8)}
+                    <LocalDateTime value={p.createdAt.toISOString()} /> · #{p.id.slice(0, 8)}
                   </div>
                 </div>
               </div>
@@ -131,7 +148,7 @@ export default async function TradesPage() {
                   </span>
                   <TradeStatus
                     purchaseId={p.id}
-                    initialStatus={p.status}
+                    initialStatus={displayStatus(p)}
                     initialTradeOfferUrl={tradeOfferUrl(p.tradeOfferId)}
                   />
                 </div>

@@ -10,20 +10,24 @@ const MAX_POLLS = Math.round((15 * 60_000) / POLL_MS);
 
 const STATUS_STYLES: Record<string, string> = {
   pending: "bg-[color:var(--color-warning)]/15 text-[color:var(--color-warning)]",
+  delivering: "bg-[color:var(--color-accent)]/15 text-[color:var(--color-accent)]",
   trade_sent: "bg-[color:var(--color-accent)]/15 text-[color:var(--color-accent)]",
   completed: "bg-[color:var(--color-success)]/15 text-[color:var(--color-success)]",
   failed: "bg-[color:var(--color-danger)]/15 text-[color:var(--color-danger)]",
 };
 
 const STATUS_LABELS: Record<string, string> = {
-  pending: "Processing",
+  // Waiting for the card payment to be confirmed.
+  pending: "Awaiting payment",
+  // Payment confirmed; the provider is sourcing the skin for the trade offer.
+  delivering: "Paid · delivering skin",
   trade_sent: "Trade offer sent",
   completed: "Delivered",
   failed: "Failed",
 };
 
 function isOpen(status: string): boolean {
-  return status === "pending" || status === "trade_sent";
+  return status === "pending" || status === "delivering" || status === "trade_sent";
 }
 
 /**
@@ -56,7 +60,8 @@ export function TradeStatus({
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (cancelled || !data) return;
-          if (typeof data.status === "string") setStatus(data.status);
+          const next = data.displayStatus ?? data.status;
+          if (typeof next === "string") setStatus(next);
           if (typeof data.tradeOfferUrl === "string") setOfferUrl(data.tradeOfferUrl);
         })
         .catch(() => {
@@ -86,6 +91,11 @@ export function TradeStatus({
       >
         {STATUS_LABELS[status] ?? status.replace("_", " ")}
       </span>
+      {status === "delivering" && (
+        <span className="text-[11px] text-[color:var(--color-text-tertiary)]">
+          Trade offer usually arrives within 5–10 min
+        </span>
+      )}
       {offerUrl && status !== "failed" && (
         <a
           href={offerUrl}

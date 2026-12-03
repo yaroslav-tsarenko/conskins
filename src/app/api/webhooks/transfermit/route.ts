@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { applyLedger, markTopupFailed } from "@/lib/wallet";
 import { isCurrency, toEur, type Currency } from "@/lib/rates";
-import { activeDeliveryProvider } from "@/lib/skins/delivery";
+import { dispatchPaidPurchase } from "@/lib/skins/delivery";
 import crypto from "crypto";
 
 export async function POST(request: NextRequest) {
@@ -142,17 +142,7 @@ export async function POST(request: NextRequest) {
         });
 
         if (claimed.count > 0) {
-          const steam = purchase.user.steamAccount;
-          if (steam?.tradeUrl) {
-            await activeDeliveryProvider.deliver({
-              purchaseId: purchase.id,
-              tradeUrl: purchase.tradeUrl || steam.tradeUrl,
-              marketHashName: purchase.listing.marketHashName,
-              steamId64: steam.steamId64,
-              tradeToken: steam.tradeToken ?? "",
-              amount: Number(purchase.price),
-            });
-          }
+          await dispatchPaidPurchase(purchase.id);
           console.log(`[Transfermit Webhook] Skin purchase ${purchase.id} completed & delivery dispatched`);
         } else {
           console.log(`[Transfermit Webhook] Skin purchase ${purchase.id} already processed, skipping duplicate delivery`);

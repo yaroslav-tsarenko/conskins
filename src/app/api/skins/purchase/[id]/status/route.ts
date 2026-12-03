@@ -1,14 +1,19 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { reconcilePurchaseFromProvider } from "@/lib/skins/delivery";
+import {
+  displayStatus,
+  reconcilePurchaseFromProvider,
+  reconcileSkinPayment,
+} from "@/lib/skins/delivery";
 import { tradeOfferUrl } from "@/lib/skins/sih";
 
 export const runtime = "nodejs";
 
-// Owner-scoped status endpoint. Reconciles the purchase against SIH on demand
-// (polling fallback since SIH does not publicly document webhooks) and returns
-// the current status so the buyer's "My Trades" view can self-update.
+// Owner-scoped status endpoint. Reconciles the purchase on demand — first the
+// card payment against Transfermit (in case its webhook never arrived), then the
+// order against SIH — and returns the current status so the buyer's "My Trades"
+// view can self-update.
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -21,25 +26,36 @@ export async function GET(
   const { id } = await params;
   const purchase = await prisma.skinPurchase.findFirst({
     where: { id, userId: user.id },
-    select: { id: true, status: true },
+    select: { id: true, status: true, provider: true },
   });
   if (!purchase) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const reconciled = await reconcilePurchaseFromProvider(purchase.id);
+  if (purchase.provider === "transfermit" && purchase.status === "pending") {
+    await reconcileSkinPayment(purchase.id);
+  }
+  await reconcilePurchaseFromProvider(purchase.id);
 
   // Re-read after reconciliation: that is when the trade offer id lands, and
   // the buyer's "My Trades" row needs it to link straight to the offer.
   const fresh = await prisma.skinPurchase.findUnique({
     where: { id: purchase.id },
-    select: { status: true, tradeOfferId: true, tradeOfferSender: true, providerError: true },
+    select: {
+      status: true,
+      provider: true,
+      providerStatus: true,
+      tradeOfferId: true,
+      tradeOfferSender: true,
+      providerError: true,
+    },
   });
 
-  const status = reconciled ?? fresh?.status ?? purchase.status;
+  const status = fresh?.status ?? purchase.status;
   return NextResponse.json({
     id: purchase.id,
     status,
+    displayStatus: fresh ? displayStatus(fresh) : status,
     tradeOfferUrl: tradeOfferUrl(fresh?.tradeOfferId ?? null),
     tradeOfferSender: fresh?.tradeOfferSender ?? null,
     error: fresh?.providerError ?? null,
