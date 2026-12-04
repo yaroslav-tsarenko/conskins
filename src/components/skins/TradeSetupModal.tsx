@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, Check, CreditCard, ExternalLink, Loader2, Lock, Smartphone, Wallet, X } from "lucide-react";
+import { AlertCircle, Check, CreditCard, ExternalLink, Landmark, Loader2, Lock, Smartphone, Wallet, X } from "lucide-react";
 import { useSkinPrice } from "@/components/shared/SkinPrice";
 
 export type PurchaseState = "anon" | "no-steam" | "no-trade-url" | "ready";
@@ -68,7 +68,7 @@ export function TradeSetupModal({
   const [buyError, setBuyError] = useState<string | null>(null);
   const [soldOut, setSoldOut] = useState(false);
   const [done, setDone] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<"BASIC_CARD" | "APPLEPAYTOKEN" | "balance">("BASIC_CARD");
+  const [paymentMethod, setPaymentMethod] = useState<"BASIC_CARD" | "APPLEPAYTOKEN" | "OPENBANKING" | "balance">("BASIC_CARD");
   const [quote, setQuote] = useState<Quote | null>(null);
   // Starts true: until the first quote lands we don't know the balance, so the
   // balance option reads as "checking" rather than as ready to charge.
@@ -362,7 +362,7 @@ export function TradeSetupModal({
                 {/* payment method */}
                 <div className="mt-3">
                   <span className="text-xs font-semibold text-[color:var(--color-text-secondary)]">Payment method</span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                  <div className="mt-1.5 grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => setPaymentMethod("BASIC_CARD")}
@@ -395,6 +395,23 @@ export function TradeSetupModal({
                       </div>
                       <span className="mt-0.5 text-[11px] text-[color:var(--color-text-tertiary)]">
                         Express Pay
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod("OPENBANKING")}
+                      className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition ${
+                        paymentMethod === "OPENBANKING"
+                          ? "border-[color:var(--color-primary)] bg-[color:var(--color-primary)]/10 text-[color:var(--color-text)]"
+                          : "border-[color:var(--color-border)] bg-[color:var(--color-bg)] text-[color:var(--color-text-secondary)] hover:border-[color:var(--color-text-tertiary)]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[color:var(--color-text)]">
+                        <Landmark className="h-3.5 w-3.5" />
+                        Open Banking
+                      </div>
+                      <span className="mt-0.5 text-[11px] text-[color:var(--color-text-tertiary)]">
+                        Bank transfer
                       </span>
                     </button>
                     <button

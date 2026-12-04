@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useRouter } from "@/i18n/routing";
-import { Wallet, Plus, Check, Loader2, ArrowDownLeft, ArrowUpRight, AlertCircle, Clock, CreditCard, Smartphone } from "lucide-react";
+import { Wallet, Plus, Check, Loader2, ArrowDownLeft, ArrowUpRight, AlertCircle, Clock, CreditCard, Smartphone, Landmark } from "lucide-react";
 import { useCurrency } from "@/providers/CurrencyProvider";
 import { useAuth } from "@/providers/AuthProvider";
 
@@ -41,7 +41,7 @@ function WalletContent() {
 
   const [selected, setSelected] = useState<number | "custom">(PACKS[1]);
   const [custom, setCustom] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<"BASIC_CARD" | "APPLEPAYTOKEN">("BASIC_CARD");
+  const [paymentMethod, setPaymentMethod] = useState<"BASIC_CARD" | "APPLEPAYTOKEN" | "OPENBANKING">("BASIC_CARD");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [justAdded, setJustAdded] = useState(false);
@@ -282,11 +282,12 @@ function WalletContent() {
           <label className="mb-1.5 block text-xs font-semibold text-[color:var(--color-text-secondary)]">
             Payment method
           </label>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {(
               [
                 { id: "BASIC_CARD", label: "Card", sub: "Visa / Mastercard", icon: CreditCard },
                 { id: "APPLEPAYTOKEN", label: "Apple Pay", sub: "Express Pay", icon: Smartphone },
+                { id: "OPENBANKING", label: "Open Banking", sub: "Bank transfer", icon: Landmark },
               ] as const
             ).map(({ id, label, sub, icon: Icon }) => (
               <button

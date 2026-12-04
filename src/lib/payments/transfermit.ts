@@ -16,11 +16,12 @@ export interface CreatePaymentBillingAddress {
   state?: string;
 }
 
-export type TransfermitPaymentMethod = "BASIC_CARD" | "APPLEPAYTOKEN";
+export type TransfermitPaymentMethod = "BASIC_CARD" | "APPLEPAYTOKEN" | "OPENBANKING";
 
 export const TRANSFERMIT_PAYMENT_METHODS: readonly TransfermitPaymentMethod[] = [
   "BASIC_CARD",
   "APPLEPAYTOKEN",
+  "OPENBANKING",
 ] as const;
 
 export function isTransfermitPaymentMethod(val: unknown): val is TransfermitPaymentMethod {
@@ -37,6 +38,7 @@ export interface CreatePaymentPayload {
   billingAddress?: Partial<CreatePaymentBillingAddress>;
   returnUrl: string;
   webhookUrl: string;
+  websiteUrl?: string;
 }
 
 export interface PaymentDetails {
@@ -63,6 +65,40 @@ export function formatTransfermitPhone(phone?: string | null): string | undefine
   const digits = phone.replace(/\D/g, "");
   if (!digits || digits.length < 4) return undefined;
   return `${digits.slice(0, 2)} ${digits.slice(2)}`;
+}
+
+// Transfermit OpenAPI schema enforces customer.ip minLength: 8, maxLength: 15 (IPv4).
+export function normalizeTransfermitIp(ip?: string | null): string | undefined {
+  if (!ip) return undefined;
+  const cleaned = ip.trim().replace(/^::ffff:/i, "");
+  if (
+    cleaned.length >= 8 &&
+    cleaned.length <= 15 &&
+    /^(?:\d{1,3}\.){3}\d{1,3}$/.test(cleaned)
+  ) {
+    return cleaned;
+  }
+  return undefined;
+}
+
+// Transfermit OpenAPI schema enforces billingAddress.countryCode pattern [A-Z]{2}.
+export function normalizeCountryCode(code?: string | null): string {
+  const normalized = code?.trim().toUpperCase() || "";
+  return /^[A-Z]{2}$/.test(normalized) ? normalized : "GB";
+}
+
+function deriveWebsiteUrl(websiteUrl?: string, returnUrl?: string): string | undefined {
+  if (websiteUrl?.trim()) return websiteUrl.trim().replace(/\/$/, "");
+  if (!returnUrl) return undefined;
+  try {
+    const parsed = new URL(returnUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.origin;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return undefined;
 }
 
 function isLocalHost(host: string): boolean {
@@ -138,6 +174,8 @@ export class TransfermitAPI {
     }
 
     const formattedPhone = formatTransfermitPhone(data.customer.phone);
+    const normalizedIp = normalizeTransfermitIp(data.customer.ip);
+    const websiteUrl = deriveWebsiteUrl(data.websiteUrl, data.returnUrl);
 
     const payload = {
       paymentType: "DEPOSIT",
@@ -152,18 +190,19 @@ export class TransfermitAPI {
         lastName: data.customer.lastName || "Customer",
         email: data.customer.email,
         ...(formattedPhone ? { phone: formattedPhone } : {}),
-        ip: data.customer.ip,
+        ...(normalizedIp ? { ip: normalizedIp } : {}),
       },
       billingAddress: {
         addressLine1: data.billingAddress?.addressLine1 || "Digital Goods",
         addressLine2: data.billingAddress?.addressLine2 || undefined,
         city: data.billingAddress?.city || "London",
-        countryCode: data.billingAddress?.countryCode || "GB",
+        countryCode: normalizeCountryCode(data.billingAddress?.countryCode),
         postalCode: data.billingAddress?.postalCode || "00000",
         state: data.billingAddress?.state || undefined,
       },
       returnUrl: data.returnUrl,
       webhookUrl: data.webhookUrl,
+      ...(websiteUrl ? { websiteUrl } : {}),
     };
 
     console.log(`[Transfermit API] Sending request to ${this.apiUrl}`, JSON.stringify(payload, null, 2));
