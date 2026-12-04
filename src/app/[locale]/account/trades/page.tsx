@@ -7,6 +7,7 @@ import {
   reconcilePurchaseFromProvider,
   reconcileSkinPayment,
 } from "@/lib/skins/delivery";
+import { wasCharged } from "@/lib/skins/failure-reasons";
 import { tradeOfferUrl } from "@/lib/skins/sih";
 import { TradeStatus } from "@/components/account/TradeStatus";
 import { LocalDateTime } from "@/components/shared/LocalDateTime";
@@ -152,6 +153,7 @@ export default async function TradesPage() {
                     initialStatus={displayStatus(p)}
                     initialTradeOfferUrl={tradeOfferUrl(p.tradeOfferId)}
                     initialError={p.providerError}
+                    charged={wasCharged(p)}
                   />
                 </div>
               </li>

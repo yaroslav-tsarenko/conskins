@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
+import { explainPurchaseFailure } from "@/lib/skins/failure-reasons";
 
 const POLL_MS = 5_000;
 // Stop after ~15 minutes; by then the trade is either done or stuck, and
@@ -26,23 +27,6 @@ const STATUS_LABELS: Record<string, string> = {
   failed: "Failed",
 };
 
-// Plain-language reason under a "Failed" badge. Failures after a confirmed
-// payment are refunded to the site balance by the delivery layer; failures
-// before it (declined card, failed balance debit) never took any money.
-function failureReason(error: string | null): string {
-  const e = (error ?? "").toLowerCase();
-  if (e.startsWith("payment") || e.includes("balance debit")) {
-    return "Payment was not completed. You were not charged.";
-  }
-  if (e.includes("steam guard")) {
-    return "Your Steam account needs Steam Guard Mobile Authenticator enabled to receive trades. Refunded to your balance.";
-  }
-  if (e.includes("receiver")) {
-    return "Trade offer expired or was declined. Refunded to your balance.";
-  }
-  return "Delivery failed. Refunded to your balance.";
-}
-
 function isOpen(status: string): boolean {
   return status === "pending" || status === "delivering" || status === "trade_sent";
 }
@@ -58,15 +42,19 @@ export function TradeStatus({
   initialStatus,
   initialTradeOfferUrl,
   initialError = null,
+  charged,
 }: {
   purchaseId: string;
   initialStatus: string;
   initialTradeOfferUrl: string | null;
   initialError?: string | null;
+  // Whether money was taken; decides "refunded" vs "not charged" wording.
+  charged?: boolean;
 }) {
   const [status, setStatus] = useState(initialStatus);
   const [offerUrl, setOfferUrl] = useState(initialTradeOfferUrl);
   const [error, setError] = useState(initialError);
+  const [wasCharged, setWasCharged] = useState(charged);
 
   useEffect(() => {
     if (!isOpen(status)) return;
@@ -84,6 +72,7 @@ export function TradeStatus({
           if (typeof next === "string") setStatus(next);
           if (typeof data.tradeOfferUrl === "string") setOfferUrl(data.tradeOfferUrl);
           if (typeof data.error === "string" || data.error === null) setError(data.error);
+          if (typeof data.charged === "boolean") setWasCharged(data.charged);
         })
         .catch(() => {
           // Transient failure — the next tick tries again.
@@ -112,14 +101,15 @@ export function TradeStatus({
       >
         {STATUS_LABELS[status] ?? status.replace("_", " ")}
       </span>
-      {status === "failed" && (
-        <span className="max-w-[220px] text-right text-[11px] text-[color:var(--color-text-tertiary)]">
-          {failureReason(error)}
-        </span>
-      )}
+      {status === "failed" && <FailureDetails error={error} charged={wasCharged} />}
       {status === "delivering" && (
         <span className="text-[11px] text-[color:var(--color-text-tertiary)]">
           Trade offer usually arrives within 5–10 min
+        </span>
+      )}
+      {status === "trade_sent" && (
+        <span className="max-w-[240px] text-right text-[11px] text-[color:var(--color-warning)]">
+          Accept it in Steam within ~10 min — otherwise it&apos;s cancelled and refunded
         </span>
       )}
       {offerUrl && status !== "failed" && (
@@ -131,6 +121,27 @@ export function TradeStatus({
         >
           <ExternalLink className="h-3 w-3" />
           {status === "completed" ? "View trade offer" : "Accept trade offer"}
+        </a>
+      )}
+    </div>
+  );
+}
+
+function FailureDetails({ error, charged }: { error: string | null; charged?: boolean }) {
+  const why = explainPurchaseFailure(error, { charged });
+  const external = why.action?.href.startsWith("http");
+  return (
+    <div className="flex max-w-[260px] flex-col items-end gap-0.5 text-right">
+      <span className="text-[11px] font-semibold text-[color:var(--color-text-secondary)]">{why.title}</span>
+      <span className="text-[11px] text-[color:var(--color-text-tertiary)]">{why.detail}</span>
+      {why.action && (
+        <a
+          href={why.action.href}
+          {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[color:var(--color-accent)] hover:underline"
+        >
+          {why.action.label}
+          {external && <ExternalLink className="h-3 w-3" />}
         </a>
       )}
     </div>

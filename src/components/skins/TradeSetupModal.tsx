@@ -32,6 +32,7 @@ interface Quote {
 const PREFLIGHT_CODES = new Set([
   "steam_trade_hold",
   "steam_trade_url_invalid",
+  "steam_inventory_private",
   "item_unavailable",
   "item_price_moved",
   "delivery_unavailable",
@@ -466,7 +467,11 @@ export function TradeSetupModal({
                 {deliveryBlocked && (
                   <div className="mt-3 rounded-lg border border-[color:var(--color-warning)]/40 bg-[color:var(--color-warning)]/10 px-3 py-2 text-sm text-[color:var(--color-warning)]">
                     <p className="font-semibold">
-                      {isTradeHold ? "Steam trade hold on your account" : "This skin can't be delivered right now"}
+                      {isTradeHold
+                        ? "Steam Guard / trade hold on your account"
+                        : quote?.blockCode === "steam_inventory_private"
+                          ? "Your Steam inventory is private"
+                          : "This skin can't be delivered right now"}
                     </p>
                     <p className="mt-0.5 text-xs">{quote?.blockReason}</p>
                     {isTradeHold && (
@@ -488,7 +493,17 @@ export function TradeSetupModal({
                         Update trade URL
                       </button>
                     )}
-                    {quote?.blockCode === "check_unavailable" && (
+                    {quote?.blockCode === "steam_inventory_private" && (
+                      <a
+                        href="https://steamcommunity.com/my/edit/settings"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 mr-3 inline-block text-xs font-semibold underline hover:no-underline"
+                      >
+                        Open Steam privacy settings
+                      </a>
+                    )}
+                    {(quote?.blockCode === "check_unavailable" || quote?.blockCode === "steam_inventory_private") && (
                       <button
                         type="button"
                         onClick={() => {

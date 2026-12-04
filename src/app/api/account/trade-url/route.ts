@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { parseTradeUrl } from "@/lib/steam";
+import {
+  checkSteamInventoryVisibility,
+  checkSteamTradeReceivable,
+  getTradeReadiness,
+  readinessFromSteamCheck,
+} from "@/lib/skins/preflight";
 
 export const runtime = "nodejs";
 
@@ -46,6 +52,18 @@ export async function POST(req: Request) {
     );
   }
 
+  // Ask Steam whether a trade offer to this exact URL would land. A token that
+  // Steam doesn't accept is refused outright; a trade hold is saved (the URL
+  // itself is fine) but reported so the buyer learns about it now, not after
+  // paying for a skin that can't be delivered.
+  const [steamCheck, inventory] = await Promise.all([
+    checkSteamTradeReceivable({ steamId64: steam.steamId64, tradeToken: parsed.token }),
+    checkSteamInventoryVisibility(steam.steamId64),
+  ]);
+  if (!steamCheck.ok && steamCheck.code === "steam_trade_url_invalid") {
+    return NextResponse.json({ error: steamCheck.error, code: steamCheck.code }, { status: 400 });
+  }
+
   await prisma.steamAccount.update({
     where: { userId: user.id },
     data: {
@@ -56,7 +74,8 @@ export async function POST(req: Request) {
     },
   });
 
-  return NextResponse.json({ ok: true, verified: true });
+  const readiness = readinessFromSteamCheck(steamCheck, inventory);
+  return NextResponse.json({ ok: true, verified: true, readiness });
 }
 
 export async function GET() {
@@ -72,7 +91,12 @@ export async function GET() {
       avatar: true,
       tradeUrl: true,
       tradeUrlVerified: true,
+      tradeToken: true,
     },
   });
-  return NextResponse.json({ steam });
+  const readiness = await getTradeReadiness(steam);
+  if (!steam) return NextResponse.json({ steam: null, readiness });
+  const { tradeToken: _token, ...publicSteam } = steam;
+  void _token;
+  return NextResponse.json({ steam: publicSteam, readiness });
 }

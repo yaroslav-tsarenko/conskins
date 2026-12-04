@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Link2, Check, Loader2, ExternalLink, AlertCircle } from "lucide-react";
+import { InventoryStatusRow, SteamGuardStatusRow, TradeReadinessNotice, type TradeReadiness } from "@/components/account/TradeReadinessNotice";
 
 interface SteamStatus {
   steamId64: string;
@@ -18,6 +19,7 @@ export default function TradeUrlPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [readiness, setReadiness] = useState<TradeReadiness | null>(null);
 
   useEffect(() => {
     fetch("/api/account/trade-url")
@@ -27,6 +29,7 @@ export default function TradeUrlPage() {
           setStatus(data.steam);
           setTradeUrl(data.steam.tradeUrl || "");
         }
+        setReadiness(data.readiness ?? null);
       })
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -49,6 +52,7 @@ export default function TradeUrlPage() {
       } else {
         setSaved(true);
         setStatus((s) => (s ? { ...s, tradeUrl, tradeUrlVerified: true } : s));
+        setReadiness(data.readiness ?? null);
       }
     } catch {
       setError("Network error. Please try again.");
@@ -81,9 +85,15 @@ export default function TradeUrlPage() {
         </div>
       </div>
 
-      {status?.tradeUrlVerified && (
-        <div className="mt-5 flex items-center gap-2 rounded-xl border border-[color:var(--color-success)]/40 bg-[color:var(--color-success)]/10 px-4 py-3 text-sm font-semibold text-[color:var(--color-success)]">
-          <Check size={16} /> Your trade URL is verified and ready.
+      {status?.tradeUrlVerified && readiness && (
+        <div className="mt-5 flex flex-col gap-3">
+          <div className="rounded-xl border border-[color:var(--color-border)] bg-[color:var(--color-bg-elevated)] px-4 py-3">
+            <div className="flex flex-col gap-2">
+              <SteamGuardStatusRow readiness={readiness} />
+              <InventoryStatusRow readiness={readiness} />
+            </div>
+          </div>
+          <TradeReadinessNotice readiness={readiness} />
         </div>
       )}
 

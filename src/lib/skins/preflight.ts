@@ -17,6 +17,7 @@ import { fromEur, isCurrency, toEur, type Currency } from "@/lib/rates";
 export type PreflightCode =
   | "steam_trade_hold"
   | "steam_trade_url_invalid"
+  | "steam_inventory_private"
   | "item_unavailable"
   | "item_price_moved"
   | "delivery_unavailable"
@@ -89,11 +90,37 @@ export async function checkSteamTradeReceivable(params: {
       ok: false,
       code: "steam_trade_hold",
       holdDays,
-      error: `Your Steam account has a ${holdDays}-day trade hold, so the skin can't be delivered right now. Enable Steam Guard Mobile Authenticator in the Steam app — once Steam lifts the hold (up to 7 days after enabling it), you can buy instantly. You have not been charged.`,
+      error:
+        steamGuardFromHold(holdDays) === "not_enabled"
+          ? `Steam Guard Mobile Authenticator is not enabled on your Steam account, so Steam holds every trade for ${holdDays} days and the skin can't be delivered. Enable it in the Steam app — once Steam lifts the hold (up to 7 days after enabling it), you can buy instantly. You have not been charged.`
+          : `Your Steam account has a ${holdDays}-day trade hold (Steam Guard was enabled recently or your account security changed), so the skin can't be delivered right now. You can buy once the hold ends. You have not been charged.`,
     };
   }
   return { ok: true };
 }
+
+// SIH refuses buyers whose Steam inventory is private ("private inventory").
+// steamcommunity.com answers 403 for a private inventory; it also rate-limits
+// datacenter IPs (429), so only a definite 403 blocks — anything else passes
+// and the failure, if it still happens, is explained and refunded.
+export type InventoryVisibility = "public" | "private" | "unknown";
+
+export async function checkSteamInventoryVisibility(steamId64: string): Promise<InventoryVisibility> {
+  try {
+    const res = await fetch(`https://steamcommunity.com/inventory/${steamId64}/730/2?l=english&count=1`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (res.status === 403) return "private";
+    if (res.ok) return "public";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+const INVENTORY_PRIVATE_ERROR =
+  "Your Steam inventory is private, so the trade offer can't be sent. Set Inventory to Public in your Steam privacy settings, then try again. You have not been charged.";
 
 // The supplier must have the item and be able to buy it for no more than the
 // buyer pays (the SIH order amount is a hard ceiling). SIH prices are USD.
@@ -151,14 +178,79 @@ export async function preflightPurchase(params: {
   amount: number;
   currency: string;
 }): Promise<PreflightResult> {
-  const [steam, item] = await Promise.all([
+  const [steam, inventory, item] = await Promise.all([
     checkSteamTradeReceivable(params),
+    checkSteamInventoryVisibility(params.steamId64),
     checkItemDeliverable(params),
   ]);
   // Buyer-side problems first: the buyer can fix those; stock they can't.
   if (!steam.ok) return steam;
+  if (inventory === "private") {
+    return { ok: false, code: "steam_inventory_private", error: INVENTORY_PRIVATE_ERROR };
+  }
   if (!item.ok) return item;
   return { ok: true };
+}
+
+// What the account pages show about the buyer's Steam side, from a live
+// Steam check (not the stored "trade URL saved" flag, which says nothing about
+// trade holds or a token that was reset on Steam).
+// Steam doesn't expose "is Steam Guard on" directly, but the trade hold it
+// would apply to our offer encodes it: no hold = Mobile Authenticator active
+// for 7+ days; Steam's flat 15-day hold = no Mobile Authenticator; a shorter
+// hold = authenticator enabled recently / new device / password change.
+export type SteamGuardStatus = "enabled" | "not_enabled" | "recent";
+
+export function steamGuardFromHold(holdDays: number): SteamGuardStatus {
+  if (holdDays <= 0) return "enabled";
+  return holdDays >= 15 ? "not_enabled" : "recent";
+}
+
+export type TradeReadiness =
+  | { state: "ready"; steamGuard: "enabled"; inventory: InventoryVisibility }
+  | { state: "inventory_private"; steamGuard: "enabled"; inventory: "private"; message: string }
+  | { state: "no_trade_url" }
+  | { state: "trade_hold"; holdDays: number; steamGuard: SteamGuardStatus; message: string }
+  | { state: "url_invalid"; message: string }
+  | { state: "unknown"; message: string };
+
+export async function getTradeReadiness(steam: {
+  steamId64: string;
+  tradeToken: string | null;
+  tradeUrlVerified: boolean;
+} | null): Promise<TradeReadiness> {
+  if (!steam || !steam.tradeUrlVerified || !steam.tradeToken) return { state: "no_trade_url" };
+  const [check, inventory] = await Promise.all([
+    checkSteamTradeReceivable({ steamId64: steam.steamId64, tradeToken: steam.tradeToken }),
+    checkSteamInventoryVisibility(steam.steamId64),
+  ]);
+  return readinessFromSteamCheck(check, inventory);
+}
+
+export function readinessFromSteamCheck(
+  r: PreflightResult,
+  inventory: InventoryVisibility = "unknown",
+): TradeReadiness {
+  if (r.ok && inventory === "private") {
+    return {
+      state: "inventory_private",
+      steamGuard: "enabled",
+      inventory: "private",
+      message: INVENTORY_PRIVATE_ERROR.replace(/ You have not been charged\.$/, ""),
+    };
+  }
+  if (r.ok) return { state: "ready", steamGuard: "enabled", inventory };
+  if (r.code === "steam_trade_hold") {
+    const holdDays = r.holdDays ?? 1;
+    return {
+      state: "trade_hold",
+      holdDays,
+      steamGuard: steamGuardFromHold(holdDays),
+      message: r.error.replace(/ You have not been charged\.$/, ""),
+    };
+  }
+  if (r.code === "steam_trade_url_invalid") return { state: "url_invalid", message: r.error };
+  return { state: "unknown", message: "We couldn't check your Steam account right now." };
 }
 
 function checkUnavailable(): PreflightResult {

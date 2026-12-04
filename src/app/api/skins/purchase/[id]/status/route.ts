@@ -1,3 +1,4 @@
+import { wasCharged } from "@/lib/skins/failure-reasons";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
@@ -48,6 +49,7 @@ export async function GET(
       tradeOfferId: true,
       tradeOfferSender: true,
       providerError: true,
+      paidWith: true,
     },
   });
 
@@ -59,6 +61,7 @@ export async function GET(
     tradeOfferUrl: tradeOfferUrl(fresh?.tradeOfferId ?? null),
     tradeOfferSender: fresh?.tradeOfferSender ?? null,
     error: fresh?.providerError ?? null,
+    charged: fresh ? wasCharged(fresh) : null,
     open: status === "pending" || status === "trade_sent",
   });
 }
