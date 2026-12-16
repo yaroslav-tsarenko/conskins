@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, Check, CreditCard, ExternalLink, Landmark, Loader2, Lock, Smartphone, Wallet, X } from "lucide-react";
 import { useSkinPrice } from "@/components/shared/SkinPrice";
+import { useCurrency } from "@/providers/CurrencyProvider";
 
 export type PurchaseState = "anon" | "no-steam" | "no-trade-url" | "ready";
 
@@ -61,6 +62,7 @@ export function TradeSetupModal({
   next: string;
 }) {
   const fmt = useSkinPrice();
+  const { currency } = useCurrency();
   const [state, setState] = useState<PurchaseState>(initialState);
   const [tradeUrl, setTradeUrl] = useState("");
   const [saving, setSaving] = useState(false);
@@ -152,7 +154,7 @@ export function TradeSetupModal({
       const res = await fetch("/api/skins/purchase", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ listingId, paymentMethod }),
+        body: JSON.stringify({ listingId, paymentMethod, currency }),
       });
       const json = await res.json();
       if (!res.ok) {

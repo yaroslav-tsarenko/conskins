@@ -15,7 +15,7 @@ import {
 } from "@/lib/payments/transfermit";
 import { getBalanceEur, applyLedger } from "@/lib/wallet";
 import { preflightPurchase } from "@/lib/skins/preflight";
-import { isCurrency, toEur, type Currency } from "@/lib/rates";
+import { convertCurrency, isCurrency, toEur, type Currency } from "@/lib/rates";
 
 export const runtime = "nodejs";
 
@@ -91,6 +91,7 @@ export async function POST(req: Request) {
     listingId?: string;
     paymentMethod?: "direct" | "balance" | TransfermitPaymentMethod;
     gatewayMethod?: TransfermitPaymentMethod;
+    currency?: string;
   };
   try {
     body = await req.json();
@@ -308,11 +309,16 @@ export async function POST(req: Request) {
       ? body.paymentMethod
       : "BASIC_CARD";
 
+  const listingCurrency: Currency = isCurrency(listing.currency) ? listing.currency : "USD";
+  const checkoutCurrency: Currency = isCurrency(body.currency) ? body.currency : listingCurrency;
+  const checkoutItemPrice = await convertCurrency(price, listingCurrency, checkoutCurrency);
+  const checkoutFees = computeFees(checkoutItemPrice);
+
   const transfermit = new TransfermitAPI();
   try {
     const paymentRes = await transfermit.createPayment({
-      amount: fees.total,
-      currency: listing.currency,
+      amount: checkoutFees.total,
+      currency: checkoutCurrency,
       referenceId,
       description: `Purchase: ${listing.marketHashName}`,
       paymentMethod: transfermitMethod,
@@ -377,8 +383,8 @@ export async function POST(req: Request) {
         id: purchase.id,
         status: purchase.status,
         skinName: listing.skin.name,
-        fees,
-        currency: listing.currency,
+        fees: checkoutFees,
+        currency: checkoutCurrency,
       },
     });
   } catch (err: unknown) {
