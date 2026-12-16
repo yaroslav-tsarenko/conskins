@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { computeFees } from "@/lib/skins/delivery";
 import { getBalanceEur } from "@/lib/wallet";
+import { preflightPurchase } from "@/lib/skins/preflight";
 import { fromEur, isCurrency, toEur, type Currency } from "@/lib/rates";
 
 export const runtime = "nodejs";
@@ -32,7 +33,7 @@ export async function GET(req: Request) {
 
   const listing = await prisma.skinListing.findUnique({
     where: { id: listingId },
-    select: { id: true, price: true, currency: true, status: true },
+    select: { id: true, price: true, currency: true, status: true, marketHashName: true },
   });
   if (!listing) {
     return NextResponse.json(
@@ -49,6 +50,20 @@ export async function GET(req: Request) {
   const balanceEur = await getBalanceEur(user.id);
   const shortfallEur = Math.max(0, Math.round((totalEur - balanceEur) * 100) / 100);
 
+  // Same deliverability gate the purchase route enforces, surfaced up front so
+  // checkout can explain the problem before the buyer tries to pay.
+  const steam = user.steamAccount;
+  const deliverability =
+    steam?.tradeUrl && listing.status === "available"
+      ? await preflightPurchase({
+          steamId64: steam.steamId64,
+          tradeToken: steam.tradeToken,
+          marketHashName: listing.marketHashName,
+          amount: fees.total,
+          currency,
+        })
+      : { ok: true as const };
+
   return NextResponse.json({
     ok: true,
     listingId: listing.id,
@@ -62,5 +77,8 @@ export async function GET(req: Request) {
     shortfall: await fromEur(shortfallEur, currency),
     shortfallEur,
     sufficient: shortfallEur <= 0,
+    deliverable: deliverability.ok,
+    blockCode: deliverability.ok ? null : deliverability.code,
+    blockReason: deliverability.ok ? null : deliverability.error,
   });
 }

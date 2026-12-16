@@ -10,6 +10,8 @@ import { profileSchema, type ProfileFormData } from "@/lib/validators/profile";
 import { useAuth } from "@/providers/AuthProvider";
 import { toast } from "sonner";
 import { Check, Link2, Lock, ShieldCheck } from "lucide-react";
+import { Link } from "@/i18n/routing";
+import { InventoryStatusRow, SteamGuardStatusRow, TradeReadinessNotice, type TradeReadiness } from "@/components/account/TradeReadinessNotice";
 
 const INPUT =
   "w-full rounded-lg border border-[color:var(--color-line)] bg-[color:var(--color-bg-elevated)] px-3 py-2.5 text-sm text-[color:var(--color-text)] placeholder:text-[color:var(--color-text-tertiary)] focus:border-[color:var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[color:var(--color-primary)]/20";
@@ -33,6 +35,8 @@ export default function ProfilePage() {
   const [hasPassword, setHasPassword] = useState(true);
   const [email, setEmail] = useState("");
   const [hasEmail, setHasEmail] = useState(true);
+  const [readiness, setReadiness] = useState<TradeReadiness | null>(null);
+  const [readinessLoading, setReadinessLoading] = useState(true);
 
   const { register, handleSubmit, formState: { errors }, reset } = useForm<ProfileFormData>({
     resolver: zodResolver(profileSchema),
@@ -50,6 +54,12 @@ export default function ProfilePage() {
           setHasEmail(Boolean(data.user.email));
         }
       });
+    // Live Steam check — the stored "verified" flag can't see trade holds.
+    fetch("/api/account/trade-url")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setReadiness(data?.readiness ?? null))
+      .catch(() => setReadiness(null))
+      .finally(() => setReadinessLoading(false));
   };
 
   useEffect(() => {
@@ -139,6 +149,7 @@ export default function ProfilePage() {
         </h2>
         <div className="rounded-2xl border border-[color:var(--color-line)] bg-[color:var(--color-bg-elevated)] p-5">
           {steam ? (
+            <>
             <div className="flex items-center gap-3">
               <span className="relative inline-flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[color:var(--color-primary-tint)]">
                 {steam.avatarFull || steam.avatar ? (
@@ -156,10 +167,25 @@ export default function ProfilePage() {
                   </span>
                 </div>
                 <div className="text-xs text-[color:var(--color-text-secondary)]">
-                  {steam.tradeUrlVerified ? "Trade URL verified — ready to trade" : "Add your Trade URL to receive skins"}
+                  <TradeReadinessNotice readiness={readiness} loading={readinessLoading} compact />
                 </div>
+                {(readiness?.state === "no_trade_url" || readiness?.state === "url_invalid") && (
+                  <Link
+                    href="/account/trade-url"
+                    className="mt-1.5 inline-block text-xs font-semibold text-[color:var(--color-accent)] hover:underline"
+                  >
+                    {readiness.state === "no_trade_url" ? "Add trade URL" : "Update trade URL"}
+                  </Link>
+                )}
               </div>
             </div>
+            <div className="mt-4 border-t border-[color:var(--color-line)] pt-3">
+              <div className="flex flex-col gap-2">
+                <SteamGuardStatusRow readiness={readiness} loading={readinessLoading} />
+                <InventoryStatusRow readiness={readiness} />
+              </div>
+            </div>
+            </>
           ) : (
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>

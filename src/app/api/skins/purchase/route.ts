@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
@@ -14,7 +14,8 @@ import {
   type TransfermitPaymentMethod,
 } from "@/lib/payments/transfermit";
 import { getBalanceEur, applyLedger } from "@/lib/wallet";
-import { convertCurrency, isCurrency, toEur, type Currency } from "@/lib/rates";
+import { preflightPurchase } from "@/lib/skins/preflight";
+import { isCurrency, toEur, type Currency } from "@/lib/rates";
 
 export const runtime = "nodejs";
 
@@ -133,6 +134,26 @@ export async function POST(req: Request) {
   const fees = computeFees(price);
   const paymentMethod = body.paymentMethod === "balance" ? "balance" : "direct";
 
+  // Deliverability gate — before any money moves. If Steam would hold the
+  // trade, the trade URL is stale, or the supplier can't buy the item within
+  // this price, refuse now instead of charging and refunding later.
+  const preflight = await preflightPurchase({
+    steamId64: steam.steamId64,
+    tradeToken: steam.tradeToken,
+    marketHashName: listing.marketHashName,
+    amount: fees.total,
+    currency: listing.currency,
+  });
+  if (!preflight.ok) {
+    console.warn(
+      `[Skin Purchase] Preflight blocked ${listing.marketHashName} for user ${user.id}: ${preflight.code}`,
+    );
+    return NextResponse.json(
+      { code: preflight.code, error: preflight.error, holdDays: preflight.holdDays },
+      { status: preflight.code === "check_unavailable" ? 503 : 409 },
+    );
+  }
+
   // ── Balance payment path ──────────────────────────────────────────
   if (paymentMethod === "balance") {
     const rawCurrency = listing.currency;
@@ -183,6 +204,16 @@ export async function POST(req: Request) {
       });
     } catch (err) {
       console.error("[Skin Purchase] Balance purchase failed:", err);
+      // The row may exist without the debit having gone through — mark it
+      // failed so nothing (e.g. the reconcile cron) ever delivers it unpaid.
+      if (purchase) {
+        await prisma.skinPurchase
+          .update({
+            where: { id: purchase.id },
+            data: { status: "failed", providerError: "Balance debit failed" },
+          })
+          .catch(() => {});
+      }
       await prisma.skinListing
         .updateMany({ where: { id: listingId }, data: { status: "available" } })
         .catch(() => {});
@@ -192,15 +223,22 @@ export async function POST(req: Request) {
       );
     }
 
-    // Immediately deliver since balance has been deducted
-    void activeDeliveryProvider.deliver({
-      purchaseId: purchase.id,
-      tradeUrl: steam.tradeUrl,
-      marketHashName: listing.marketHashName,
-      steamId64: steam.steamId64,
-      tradeToken: steam.tradeToken ?? "",
-      amount: fees.total,
-    });
+    // Deliver right after responding, since balance has been deducted. `after`
+    // keeps the function alive until the SIH order is placed; a bare `void`
+    // promise can be frozen mid-flight on Vercel. The reconcile cron re-dispatches
+    // anything that still slips through.
+    const paidPurchaseId = purchase.id;
+    const buyerTradeUrl = steam.tradeUrl;
+    after(() =>
+      activeDeliveryProvider.deliver({
+        purchaseId: paidPurchaseId,
+        tradeUrl: buyerTradeUrl,
+        marketHashName: listing.marketHashName,
+        steamId64: steam.steamId64,
+        tradeToken: steam.tradeToken ?? "",
+        amount: fees.total,
+      }),
+    );
 
     return NextResponse.json({
       ok: true,
@@ -359,7 +397,8 @@ export async function POST(req: Request) {
         where: { id: purchase.id },
         data: {
           status: "failed",
-          providerError: err instanceof Error ? err.message : "Payment failed",
+          // Prefixed so the buyer's trades view knows no money was taken.
+          providerError: `Payment gateway unavailable: ${err instanceof Error ? err.message : "unknown error"}`,
         },
       })
       .catch(() => {});
