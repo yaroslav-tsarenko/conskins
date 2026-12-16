@@ -15,7 +15,7 @@ import {
 } from "@/lib/payments/transfermit";
 import { getBalanceEur, applyLedger } from "@/lib/wallet";
 import { preflightPurchase } from "@/lib/skins/preflight";
-import { isCurrency, toEur, type Currency } from "@/lib/rates";
+import { convertCurrency, isCurrency, toEur, type Currency } from "@/lib/rates";
 
 export const runtime = "nodejs";
 
