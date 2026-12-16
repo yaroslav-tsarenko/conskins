@@ -54,3 +54,15 @@ export async function fromEur(amountEur: number, to: Currency): Promise<number> 
   const rates = await getRates();
   return round2(amountEur * rates[to]);
 }
+
+// Convert an amount between any two supported currencies (mirrors CurrencyProvider.convertFrom).
+export async function convertCurrency(
+  amount: number,
+  from: Currency,
+  to: Currency,
+): Promise<number> {
+  if (from === to) return round2(amount);
+  const rates = await getRates();
+  const amountInEur = amount / rates[from];
+  return round2(amountInEur * rates[to]);
+}
